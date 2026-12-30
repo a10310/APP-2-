@@ -1,0 +1,19 @@
+apk-he-translator/
+├── .github/
+│   └── workflows/
+│       └── build-apk.yml
+├── app/
+│   ├── build.gradle.kts
+│   ├── proguard-rules.pro
+│   └── src/
+│       └── main/
+│           ├── AndroidManifest.xml
+│           ├── java/com/example/hetranslator/
+│           │   ├── MainActivity.kt
+│           │   └── TranslationEngine.kt
+│           └── res/
+│               └── values/
+│                   └── strings.xml
+├── build.gradle.kts
+├── settings.gradle.kts
+└── gradle.properties
