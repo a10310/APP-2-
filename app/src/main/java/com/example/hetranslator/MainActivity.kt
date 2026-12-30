@@ -1,5 +1,6 @@
 package com.example.hetranslator
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -13,12 +14,16 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var btnPickFile: Button
     private lateinit var inputSource: EditText
     private lateinit var inputChunkSize: EditText
     private lateinit var previewOutput: EditText
@@ -28,10 +33,13 @@ class MainActivity : AppCompatActivity() {
 
     private val entries = mutableListOf<StringEntry>()
     private var currentChunk = 0
+    private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private val openFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             loadFromUri(uri)
+        } else {
+            toast("לא נבחר קובץ")
         }
     }
 
@@ -51,6 +59,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        btnPickFile = findViewById(R.id.btnPickFile)
         inputSource = findViewById(R.id.inputSource)
         inputChunkSize = findViewById(R.id.inputChunkSize)
         previewOutput = findViewById(R.id.previewOutput)
@@ -58,7 +67,7 @@ class MainActivity : AppCompatActivity() {
         tvChunkInfo = findViewById(R.id.tvChunkInfo)
         tvImportStatus = findViewById(R.id.tvImportStatus)
 
-        findViewById<Button>(R.id.btnPickFile).setOnClickListener {
+        btnPickFile.setOnClickListener {
             openFileLauncher.launch(arrayOf("*/*"))
         }
 
@@ -66,12 +75,14 @@ class MainActivity : AppCompatActivity() {
             val raw = inputSource.text.toString()
             val result = TranslationEngine.extractFromPlainOrXml(raw)
             setEntries(result)
+            toast(result.note)
         }
 
         findViewById<Button>(R.id.btnPrevChunk).setOnClickListener {
             if (entries.isEmpty()) return@setOnClickListener
             currentChunk = max(0, currentChunk - 1)
             updateChunkUi()
+            previewOutput.setText(TranslationEngine.buildMarkedBlock(currentChunkEntries()))
         }
 
         findViewById<Button>(R.id.btnNextChunk).setOnClickListener {
@@ -79,6 +90,7 @@ class MainActivity : AppCompatActivity() {
             if (totalChunks == 0) return@setOnClickListener
             currentChunk = min(totalChunks - 1, currentChunk + 1)
             updateChunkUi()
+            previewOutput.setText(TranslationEngine.buildMarkedBlock(currentChunkEntries()))
         }
 
         findViewById<Button>(R.id.btnCopyChunk).setOnClickListener {
@@ -86,8 +98,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnOpenTranslate).setOnClickListener {
+            if (entries.isEmpty()) {
+                toast("טען קובץ או חלץ מחרוזות לפני פתיחת התרגום")
+                return@setOnClickListener
+            }
+            copyCurrentChunk()
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://translate.google.com/?sl=auto&tl=iw"))
-            startActivity(intent)
+            try {
+                startActivity(intent)
+            } catch (_: ActivityNotFoundException) {
+                toast("לא נמצא דפדפן לפתיחת גוגל תרגום")
+            }
         }
 
         findViewById<Button>(R.id.btnImportClipboard).setOnClickListener {
@@ -121,23 +142,85 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        ioExecutor.shutdownNow()
+    }
+
     private fun loadFromUri(uri: Uri) {
         val fileName = resolveFileName(uri)
-        val lower = fileName.lowercase()
-        try {
-            val result = contentResolver.openInputStream(uri)?.use { stream ->
-                if (lower.endsWith(".apk") || lower.endsWith(".zip")) {
-                    TranslationEngine.extractFromZipOrApk(stream, fileName)
+        val mime = contentResolver.getType(uri)?.lowercase().orEmpty()
+        btnPickFile.isEnabled = false
+        tvMapStatus.text = "טוען ומנתח את הקובץ $fileName..."
+        tvImportStatus.text = ""
+
+        ioExecutor.execute {
+            var pastePreview: String? = null
+            val result: LoadResult = try {
+                val lower = fileName.lowercase()
+                val rawStream = contentResolver.openInputStream(uri)
+                if (rawStream == null) {
+                    LoadResult(emptyList(), "לא ניתן לפתוח את הקובץ $fileName.")
                 } else {
-                    val content = stream.bufferedReader(Charsets.UTF_8).readText()
-                    inputSource.setText(content.take(4000))
-                    TranslationEngine.extractFromPlainOrXml(content, fileName)
+                    BufferedInputStream(rawStream).use { stream ->
+                        stream.mark(8)
+                        val header = ByteArray(4)
+                        val readHeader = stream.read(header)
+                        stream.reset()
+
+                        val looksLikeZip = (readHeader == 4 && TranslationEngine.isZipHeader(header)) ||
+                            lower.endsWith(".apk") ||
+                            lower.endsWith(".zip") ||
+                            mime == "application/vnd.android.package-archive" ||
+                            mime == "application/zip"
+
+                        if (looksLikeZip) {
+                            TranslationEngine.extractFromZipOrApk(stream, fileName)
+                        } else {
+                            val bytes = readStreamCapped(stream, 2 * 1024 * 1024)
+                            if (bytes == null) {
+                                LoadResult(emptyList(), "הקובץ גדול מדי לקריאה כטקסט (מעל 2MB).")
+                            } else {
+                                val content = String(bytes, Charsets.UTF_8)
+                                pastePreview = content.take(4000)
+                                TranslationEngine.extractFromPlainOrXml(content, fileName)
+                            }
+                        }
+                    }
                 }
-            } ?: LoadResult(emptyList(), "לא ניתן לפתוח את הקובץ.")
-            setEntries(result)
-        } catch (e: Exception) {
-            toast("שגיאה בקריאת הקובץ: ${e.message}")
+            } catch (t: Throwable) {
+                LoadResult(emptyList(), "שגיאה בקריאת הקובץ $fileName: ${t.message ?: t.javaClass.simpleName}")
+            }
+
+            runOnUiThread {
+                btnPickFile.isEnabled = true
+                if (pastePreview != null) {
+                    inputSource.setText(pastePreview)
+                }
+                setEntries(result)
+                toast(
+                    if (result.entries.isNotEmpty()) {
+                        "נטענו ${result.entries.size} מחרוזות מתוך $fileName"
+                    } else {
+                        result.note
+                    }
+                )
+            }
         }
+    }
+
+    private fun readStreamCapped(stream: BufferedInputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun setEntries(result: LoadResult) {
@@ -209,16 +292,26 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val res = TranslationEngine.applyTranslatedClipboard(entries, text)
+        if (res.matchedCount == 0) {
+            tvImportStatus.text = "לא זוהו סימוני [[STR_0001]] בטקסט שבלוח. ודא שהדבקת את התרגום כולל הסימונים."
+            toast("לא זוהו סימוני תרגום בלוח")
+            return
+        }
         tvImportStatus.text = "פוענחו ונשמרו ${res.matchedCount} מחרוזות. חסרות עדיין: ${res.missingCount}."
         previewOutput.setText(TranslationEngine.exportStringsXml(entries))
+        toast("יובאו ${res.matchedCount} מחרוזות")
     }
 
     private fun resolveFileName(uri: Uri): String {
-        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (nameIndex >= 0 && cursor.moveToFirst()) {
-                return cursor.getString(nameIndex) ?: "file"
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && cursor.moveToFirst()) {
+                    return cursor.getString(nameIndex) ?: "file"
+                }
             }
+        } catch (_: Exception) {
+            // Fall back to URI segment below.
         }
         return uri.lastPathSegment ?: "file"
     }
@@ -233,6 +326,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 }
