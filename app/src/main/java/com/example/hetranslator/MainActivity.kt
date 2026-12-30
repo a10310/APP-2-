@@ -5,7 +5,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Button
@@ -13,9 +16,12 @@ import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.util.concurrent.Executors
 import kotlin.math.ceil
 import kotlin.math.max
@@ -23,6 +29,13 @@ import kotlin.math.min
 
 class MainActivity : AppCompatActivity() {
 
+    private data class InstalledAppItem(
+        val label: String,
+        val packageName: String,
+        val sourceDir: String
+    )
+
+    private lateinit var btnPickInstalledApp: Button
     private lateinit var btnPickFile: Button
     private lateinit var inputSource: EditText
     private lateinit var inputChunkSize: EditText
@@ -59,6 +72,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        btnPickInstalledApp = findViewById(R.id.btnPickInstalledApp)
         btnPickFile = findViewById(R.id.btnPickFile)
         inputSource = findViewById(R.id.inputSource)
         inputChunkSize = findViewById(R.id.inputChunkSize)
@@ -66,6 +80,10 @@ class MainActivity : AppCompatActivity() {
         tvMapStatus = findViewById(R.id.tvMapStatus)
         tvChunkInfo = findViewById(R.id.tvChunkInfo)
         tvImportStatus = findViewById(R.id.tvImportStatus)
+
+        btnPickInstalledApp.setOnClickListener {
+            showInstalledAppsPicker()
+        }
 
         btnPickFile.setOnClickListener {
             openFileLauncher.launch(arrayOf("*/*"))
@@ -147,12 +165,95 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.shutdownNow()
     }
 
+    private fun showInstalledAppsPicker() {
+        btnPickInstalledApp.isEnabled = false
+        tvMapStatus.text = "סורק אפליקציות מותקנות במכשיר..."
+
+        ioExecutor.execute {
+            val pm = packageManager
+            val apps: List<InstalledAppItem> = try {
+                val installed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getInstalledApplications(0)
+                }
+
+                installed
+                    .asSequence()
+                    .filter { it.packageName != packageName }
+                    .filter { it.sourceDir != null && File(it.sourceDir).canRead() }
+                    .filter { info ->
+                        val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                        val isUpdatedSystem = (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                        !isSystem || isUpdatedSystem
+                    }
+                    .map { info ->
+                        val label = try {
+                            pm.getApplicationLabel(info).toString()
+                        } catch (_: Exception) {
+                            info.packageName
+                        }
+                        InstalledAppItem(label, info.packageName, info.sourceDir)
+                    }
+                    .sortedBy { it.label.lowercase() }
+                    .toList()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+
+            runOnUiThread {
+                btnPickInstalledApp.isEnabled = true
+                if (apps.isEmpty()) {
+                    tvMapStatus.text = "לא נמצאו אפליקציות מותקנות שניתן לקרוא."
+                    toast("לא נמצאו אפליקציות זמינות לקריאה")
+                    return@runOnUiThread
+                }
+
+                val labels = apps.map { "${it.label}\n${it.packageName}" }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle("בחר אפליקציה מותקנת (${apps.size})")
+                    .setItems(labels) { _, which ->
+                        loadFromInstalledApp(apps[which])
+                    }
+                    .setNegativeButton("ביטול", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun loadFromInstalledApp(app: InstalledAppItem) {
+        val displayName = "${app.label}.apk"
+        setLoadBusy(true, "טוען ומנתח את ${app.label} (${app.packageName})...")
+
+        ioExecutor.execute {
+            val result: LoadResult = try {
+                val apkFile = File(app.sourceDir)
+                BufferedInputStream(FileInputStream(apkFile)).use { stream ->
+                    TranslationEngine.extractFromZipOrApk(stream, displayName)
+                }
+            } catch (t: Throwable) {
+                LoadResult(emptyList(), "שגיאה בקריאת האפליקציה ${app.label}: ${t.message ?: t.javaClass.simpleName}")
+            }
+
+            runOnUiThread {
+                setLoadBusy(false, null)
+                setEntries(result)
+                toast(
+                    if (result.entries.isNotEmpty()) {
+                        "נטענו ${result.entries.size} מחרוזות מתוך ${app.label}"
+                    } else {
+                        result.note
+                    }
+                )
+            }
+        }
+    }
+
     private fun loadFromUri(uri: Uri) {
         val fileName = resolveFileName(uri)
         val mime = contentResolver.getType(uri)?.lowercase().orEmpty()
-        btnPickFile.isEnabled = false
-        tvMapStatus.text = "טוען ומנתח את הקובץ $fileName..."
-        tvImportStatus.text = ""
+        setLoadBusy(true, "טוען ומנתח את הקובץ $fileName...")
 
         ioExecutor.execute {
             var pastePreview: String? = null
@@ -193,7 +294,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             runOnUiThread {
-                btnPickFile.isEnabled = true
+                setLoadBusy(false, null)
                 if (pastePreview != null) {
                     inputSource.setText(pastePreview)
                 }
@@ -206,6 +307,15 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
             }
+        }
+    }
+
+    private fun setLoadBusy(busy: Boolean, statusText: String?) {
+        btnPickInstalledApp.isEnabled = !busy
+        btnPickFile.isEnabled = !busy
+        if (busy && statusText != null) {
+            tvMapStatus.text = statusText
+            tvImportStatus.text = ""
         }
     }
 
