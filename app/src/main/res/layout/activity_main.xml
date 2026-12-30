@@ -21,16 +21,23 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="טעינת APK/ZIP או strings.xml ← סימון [[STR_0001]] ← תרגום בגוגל תרגום דרך הלוח ← פענוח וייצוא XML/JSON."
+            android:text="בחירת אפליקציה מותקנת, APK/ZIP או strings.xml ← סימון [[STR_0001]] ← תרגום בגוגל תרגום דרך הלוח ← פענוח וייצוא XML/JSON."
             android:textSize="13sp" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="שלב 1: טעינת קובץ או הדבקה"
+            android:text="שלב 1: טעינת קובץ, אפליקציה מותקנת או הדבקה"
             android:textSize="15sp"
             android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnPickInstalledApp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="בחר אפליקציה מותקנת במכשיר" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -40,6 +47,7 @@
 
             <Button
                 android:id="@+id/btnPickFile"
+                style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -237,7 +245,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="הערה: באנדרואיד מודרני, עריכת XML/ARSC מקומפל בתוך APK וחתימת APK להתקנה דורשות apktool / aapt2 + zipalign + apksigner במחשב (ראה tools/apply_bundle.py במאגר)."
+            android:text="הערת בטיחות ואבטחת אנדרואיד: במכשיר רגיל (ללא Root) אי־אפשר לעדכן מחרוזות בתוך אפליקציה מותקנת בלי להסיר אותה קודם, כי אנדרואיד נועלת את קובץ ההתקנה ומחייבת חתימה זהה למפתח המקורי. להחלת התרגום כ-APK נדרש apktool + חתימה במחשב (ראה tools/apply_bundle.py במאגר)."
             android:textSize="12sp" />
 
     </LinearLayout>
